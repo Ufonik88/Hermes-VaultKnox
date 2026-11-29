@@ -5,6 +5,30 @@ All notable changes to VaultKnox are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.4] — 2026-11-29
+
+### Packaging and release path (issue #10)
+
+- **The wheel was missing `_hermes_plugin/plugin.yaml`.** `[tool.setuptools.package-data]` named `_hermes_plugin/*.py` only, so a pip-installed package shipped the plugin code without its manifest and `hermes-vault install-hooks` could not copy a usable plugin. The manifest is now declared as package data, and `tests/test_packaging.py` builds a real wheel and asserts the file is in it and parses, so the omission fails a test rather than a user's install.
+- **`pip install -U vaultknox` had nothing to install.** `.github/workflows/release.yml` now runs on a `v*` tag and gates on version agreement (tag == `pyproject.toml` == `__init__.__version__` == `_hermes_plugin/plugin.yaml`), then ruff, the full suite, `python -m build`, `twine check`, and a smoke install of the built wheel in a clean venv that asserts `hermes-vault --version` and a loadable plugin manifest before publishing to PyPI via Trusted Publishing (OIDC, no stored token, `skip-existing` on retry). Owner-side setup is in [docs/PLUGIN.md](docs/PLUGIN.md#pypi-release-path-owner).
+- All three version fields moved to 0.8.4, plus the operator docs: `docs/PLUGIN.md` (installed-plugin version check, install sample, update path reworded so the git fallback is tied to the PyPI page rather than to a release that has not happened), `docs/AGENT_INTEGRATION.md`, `docs/hermes-write-gate-operations.md` and the README status and plugin headings. The `vaultknox-onboard` manifest in `src/vaultknox/onboard/plugin.yaml` is bumped with the package version, as in every previous release.
+
+### Fixed
+
+- **Password-strength decisions changed on non-ASCII input.** The regex-class removal in `passwords.py` replaced `[a-z]`, `[A-Z]`, `\d` and `[^a-zA-Z0-9]` with checks that did not preserve their meaning: `ééééÉÉÉÉ1111` went REJECT → ACCEPT and `ABC123²²²²²²` went ACCEPT → REJECT. The probes now keep the original semantics (ASCII range checks; `isdecimal()` for `\d`), pinned by 11 equivalence tests over accented letters, Arabic-Indic digits, superscripts, CJK and emoji.
+- **`uv.lock` had regressed to the vulnerable W44 pins.** The #9 merge carried a pre-remediation lock over the #12 floors; the eight affected packages are back on the fixed versions while `pyproject.toml` kept its floors.
+
+### Tests
+
+- 17 tests pin the onboarding environment installer's manifest-to-command dispatch (npm/pnpm/yarn/bun lockfiles, `uv sync`, `poetry`, `pip install -e .[dev]`, `requirements.txt`, and the no-manifest failure), lifting that module from 17% to 100% coverage with no production change.
+
+### Verification
+
+- `PYTHONPATH=src python3.11 -m pytest -q` → **420 passed** (0.8.3 baseline: 387).
+- `ruff check src tests` → clean.
+- `python -m build` from the working tree produced `vaultknox-0.8.4` sdist and wheel; `tests/test_packaging.py` asserts the wheel contains and parses `vaultknox/_hermes_plugin/plugin.yaml`.
+- Not verified here: the PyPI publish itself, which needs the pending Trusted Publisher on pypi.org and the `pypi` environment with Ufonik as required reviewer. Until that exists the tag run stops before `publish`.
+
 ## [0.8.3] — 2026-09-22
 
 ### Documentation accuracy pass

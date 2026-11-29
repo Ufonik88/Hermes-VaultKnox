@@ -15,7 +15,7 @@ VaultKnox is an encrypted secrets vault for Hermes Agent. It stores sensitive da
 
 ## Status
 
-VaultKnox v0.8.3 is in **alpha** (Development Status :: 3 - Alpha).
+VaultKnox v0.8.4 is in **alpha** (Development Status :: 3 - Alpha).
 
 - Intended use: local development and operator-managed Hermes environments.
 - Review the threat model before deploying in high-risk environments.
@@ -427,7 +427,7 @@ hermes-vault secrets list
 hermes-vault secrets env --shell
 ```
 
-## Hermes Plugin (v0.8.3)
+## Hermes Plugin (v0.8.4)
 
 The package ships a catalog-ready plugin at `src/vaultknox/_hermes_plugin/`. When deployed by `hermes-vault install-hooks`, the plugin copies three files (`__init__.py`, `detectors.py`, `plugin.yaml`) into `~/.hermes/plugins/vaultknox/` and the operator enables it once in Hermes config. No global Python paths or compile step.
 
