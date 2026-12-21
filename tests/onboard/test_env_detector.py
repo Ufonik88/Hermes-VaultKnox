@@ -5,14 +5,15 @@ referenced in code), flagging secret-shaped names, and computing which vars
 are still missing relative to an existing .env file. Everything runs against
 real tmp repos; only the OSError paths are simulated.
 
-Known defects probed and confirmed 2026-12-14, deliberately NOT pinned here
-(the fix is owned by a separate card):
-- the first regex carries a stray trailing word-boundary escape, so the
-  os.environ['VAR'] bracket form is never detected;
-- source files containing invalid UTF-8 raise UnicodeDecodeError out of the
-  scan (not caught by the OSError guards);
-- has_env_file is never set to True, even when a .env file exists (the
-  missing-vars math still uses the .env contents).
+The three defects probed and confirmed 2026-12-14 were fixed in W52
+(t_5bcb23e2) and are pinned below:
+- the os.environ['VAR'] bracket form is detected now: the first regex's quote
+  class never opened (its '[' was escaped into a literal, so the pattern
+  demanded the literal text ["']), and its stray trailing word boundary is
+  gone — both fixed;
+- invalid UTF-8 in a source file or .env.example no longer crashes the scan:
+  both readers catch UnicodeDecodeError alongside OSError;
+- has_env_file is True exactly when a .env file exists.
 """
 
 from __future__ import annotations
@@ -65,9 +66,13 @@ class TestDetectMissingEnvVars:
         )
         (tmp_path / ".env").write_text("API_KEY=real\nDATABASE_URL=real\n", encoding="utf-8")
         result = env_detector.detect_missing_env_vars(make_report(tmp_path))
-        # NOTE: has_env_file is always False today (defect #3, reported on the
-        # card) — the missing-vars math below is still driven by the .env.
+        assert result["has_env_file"] is True
         assert result["missing_vars"] == ["LOG_LEVEL"]
+
+    def test_has_env_file_is_true_when_env_file_exists(self, tmp_path: Path) -> None:
+        (tmp_path / ".env").write_text("API_KEY=real\n", encoding="utf-8")
+        result = env_detector.detect_missing_env_vars(make_report(tmp_path))
+        assert result["has_env_file"] is True
 
     def test_code_only_vars_are_checked_against_an_existing_env_file(
         self, tmp_path: Path
@@ -124,6 +129,16 @@ class TestEnvFileParsing:
         result = env_detector.detect_missing_env_vars(make_report(tmp_path))
         assert result["required_vars"] == ["SPACED_NAME"]
 
+    def test_invalid_utf8_env_example_is_tolerated(self, tmp_path: Path) -> None:
+        (tmp_path / ".env.example").write_bytes(b"\xff\xfe invalid utf8")
+        (tmp_path / "code.py").write_text(
+            'v = os.getenv("CODE_ONLY_VAR")\n', encoding="utf-8",
+        )
+        result = env_detector.detect_missing_env_vars(make_report(tmp_path))
+        assert result["has_env_example"] is True
+        assert result["required_vars"] == ["CODE_ONLY_VAR"]
+        assert result["missing_vars"] == ["CODE_ONLY_VAR"]
+
     def test_unreadable_files_are_tolerated_by_both_reader_paths(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -176,6 +191,15 @@ class TestCodeScanning:
             "RS_STD_ENV_VAR",
         ]
 
+    def test_bracket_access_form_is_detected(self, tmp_path: Path) -> None:
+        (tmp_path / "app.py").write_text(
+            'a = os.environ["PY_BRACKET_DQ_VAR"]\n'
+            "b = os.environ['PY_BRACKET_SQ_VAR']\n",
+            encoding="utf-8",
+        )
+        result = env_detector.detect_missing_env_vars(make_report(tmp_path))
+        assert result["required_vars"] == ["PY_BRACKET_DQ_VAR", "PY_BRACKET_SQ_VAR"]
+
     def test_well_known_shell_vars_are_ignored(self, tmp_path: Path) -> None:
         (tmp_path / "app.py").write_text(
             'p = os.getenv("PATH")\nh = os.getenv("HOME")\nv = os.getenv("MY_APP_TOKEN")\n',
@@ -226,6 +250,16 @@ class TestCodeScanning:
         (tmp_path / "index.js").write_text('w = process.env.BUILD;\n', encoding="utf-8")
         result = env_detector.detect_missing_env_vars(make_report(tmp_path))
         assert result["required_vars"] == []
+
+    def test_invalid_utf8_source_file_is_skipped_and_scan_continues(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "bad.py").write_bytes(b"\xff\xfe invalid utf8")
+        (tmp_path / "good.py").write_text(
+            'v = os.getenv("AFTER_BAD_FILE_VAR")\n', encoding="utf-8"
+        )
+        result = env_detector.detect_missing_env_vars(make_report(tmp_path))
+        assert result["required_vars"] == ["AFTER_BAD_FILE_VAR"]
 
 
 # ---------------------------------------------------------------------------

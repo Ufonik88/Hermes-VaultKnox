@@ -9,7 +9,7 @@ from typing import Any
 from vaultknox.onboard.analyzer.engine import AnalysisReport
 
 _ENV_VAR_REGEXES: list[str] = [
-    r"""os\.environ\[["']([A-Z][A-Z0-9_]{2,})["']\b""",
+    r"""os\.environ\[["']([A-Z][A-Z0-9_]{2,})["']""",
     r"""os\.environ\.get\(["']([A-Z][A-Z0-9_]{2,})["']""",
     r"""os\.getenv\(["']([A-Z][A-Z0-9_]{2,})["']""",
     r"""process\.env\.([A-Z][A-Z0-9_]{2,})\b""",
@@ -47,6 +47,8 @@ def detect_missing_env_vars(report: AnalysisReport) -> dict[str, Any]:
     env_example = repo_path / ".env.example"
     env_file = repo_path / ".env"
 
+    result["has_env_file"] = env_file.is_file()
+
     if env_example.is_file():
         result["has_env_example"] = True
         result["required_vars"] = _parse_env_file(env_example)
@@ -77,7 +79,7 @@ def _parse_env_file(env_path: Path) -> list[str]:
                 name = line.split("=", 1)[0].strip()
                 if name:
                     vars_found.append(name)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         pass
     return vars_found
 
@@ -102,7 +104,7 @@ def _scan_code_for_env_vars(report: AnalysisReport) -> list[str]:
                             name = m.group(1)
                             if name not in _FALSE_POSITIVES and _is_valid_env_var(name):
                                 vars_found.append(name)
-                except OSError:
+                except (OSError, UnicodeDecodeError):
                     continue
             if len(vars_found) > 50:
                 break
