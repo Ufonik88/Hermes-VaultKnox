@@ -9,7 +9,7 @@ from typing import Any
 from vaultknox.onboard.analyzer.engine import AnalysisReport
 
 _ENV_VAR_REGEXES: list[str] = [
-    r"""os\.environ\[["']([A-Z][A-Z0-9_]{2,})["']""",
+    r"""os\.environ\[["']([A-Z][A-Z0-9_]{2,})["']\]""",
     r"""os\.environ\.get\(["']([A-Z][A-Z0-9_]{2,})["']""",
     r"""os\.getenv\(["']([A-Z][A-Z0-9_]{2,})["']""",
     r"""process\.env\.([A-Z][A-Z0-9_]{2,})\b""",
@@ -47,7 +47,8 @@ def detect_missing_env_vars(report: AnalysisReport) -> dict[str, Any]:
     env_example = repo_path / ".env.example"
     env_file = repo_path / ".env"
 
-    result["has_env_file"] = env_file.is_file()
+    has_env_file = env_file.is_file()
+    result["has_env_file"] = has_env_file
 
     if env_example.is_file():
         result["has_env_example"] = True
@@ -61,7 +62,7 @@ def detect_missing_env_vars(report: AnalysisReport) -> dict[str, Any]:
         v for v in result["required_vars"] if _is_secret_var(v)
     ]
 
-    if env_file.is_file():
+    if has_env_file:
         present = set(_parse_env_file(env_file))
         result["missing_vars"] = sorted(set(result["required_vars"]) - present)
     else:
@@ -73,13 +74,14 @@ def detect_missing_env_vars(report: AnalysisReport) -> dict[str, Any]:
 def _parse_env_file(env_path: Path) -> list[str]:
     vars_found: list[str] = []
     try:
-        for line in env_path.read_text(encoding="utf-8").splitlines():
+        content = env_path.read_bytes().decode("utf-8", errors="replace")
+        for line in content.splitlines():
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 name = line.split("=", 1)[0].strip()
                 if name:
                     vars_found.append(name)
-    except (OSError, UnicodeDecodeError):
+    except OSError:
         pass
     return vars_found
 
@@ -98,13 +100,13 @@ def _scan_code_for_env_vars(report: AnalysisReport) -> list[str]:
         for entry in scan_dir.rglob("*"):
             if entry.suffix.lower() in extensions and entry.is_file():
                 try:
-                    content = entry.read_text(encoding="utf-8")
+                    content = entry.read_bytes().decode("utf-8", errors="replace")
                     for cre in compiled:
                         for m in cre.finditer(content):
                             name = m.group(1)
                             if name not in _FALSE_POSITIVES and _is_valid_env_var(name):
                                 vars_found.append(name)
-                except (OSError, UnicodeDecodeError):
+                except OSError:
                     continue
             if len(vars_found) > 50:
                 break

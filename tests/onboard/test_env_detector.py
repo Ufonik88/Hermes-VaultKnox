@@ -11,9 +11,12 @@ The three defects probed and confirmed 2026-12-14 were fixed in W52
   class never opened (its '[' was escaped into a literal, so the pattern
   demanded the literal text ["']), and its stray trailing word boundary is
   gone — both fixed;
-- invalid UTF-8 in a source file or .env.example no longer crashes the scan:
-  both readers catch UnicodeDecodeError alongside OSError;
-- has_env_file is True exactly when a .env file exists.
+- invalid UTF-8 in a source file or .env.example no longer crashes or drops
+  the file: both readers decode leniently (errors="replace"), so valid
+  assignments survive alongside bad bytes, while unreadable files still
+  degrade through the OSError guard;
+- has_env_file is True exactly when a .env file exists, and that single
+  existence check drives both the flag and the missing-vars parse.
 """
 
 from __future__ import annotations
@@ -129,15 +132,43 @@ class TestEnvFileParsing:
         result = env_detector.detect_missing_env_vars(make_report(tmp_path))
         assert result["required_vars"] == ["SPACED_NAME"]
 
-    def test_invalid_utf8_env_example_is_tolerated(self, tmp_path: Path) -> None:
-        (tmp_path / ".env.example").write_bytes(b"\xff\xfe invalid utf8")
+    def test_invalid_utf8_env_example_keeps_valid_assignments(self, tmp_path: Path) -> None:
+        (tmp_path / ".env.example").write_bytes(
+            b"\xff\xfe invalid utf8 header\n"
+            b"API_KEY=placeholder\n"
+            b"DATABASE_URL=postgres://db\n",
+        )
         (tmp_path / "code.py").write_text(
             'v = os.getenv("CODE_ONLY_VAR")\n', encoding="utf-8",
         )
         result = env_detector.detect_missing_env_vars(make_report(tmp_path))
         assert result["has_env_example"] is True
-        assert result["required_vars"] == ["CODE_ONLY_VAR"]
-        assert result["missing_vars"] == ["CODE_ONLY_VAR"]
+        assert result["required_vars"] == ["API_KEY", "CODE_ONLY_VAR", "DATABASE_URL"]
+        assert result["missing_vars"] == ["API_KEY", "CODE_ONLY_VAR", "DATABASE_URL"]
+
+    def test_env_file_existence_is_checked_once_for_flag_and_missing_calculation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / ".env.example").write_text("API_KEY=real\n", encoding="utf-8")
+        env_file = tmp_path / ".env"
+        original_is_file = Path.is_file
+        calls = 0
+
+        def racing_is_file(self: Path) -> bool:
+            nonlocal calls
+            if self == env_file:
+                calls += 1
+                if calls == 1:
+                    env_file.write_text("API_KEY=real\n", encoding="utf-8")
+                    return False
+                return True
+            return original_is_file(self)
+
+        monkeypatch.setattr(Path, "is_file", racing_is_file)
+        result = env_detector.detect_missing_env_vars(make_report(tmp_path))
+        assert calls == 1
+        assert result["has_env_file"] is False
+        assert result["missing_vars"] == ["API_KEY"]
 
     def test_unreadable_files_are_tolerated_by_both_reader_paths(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -147,10 +178,10 @@ class TestEnvFileParsing:
             'v = os.getenv("MY_SERVICE_TOKEN")\n', encoding="utf-8",
         )
 
-        def raise_oserror(self: Path, *args: object, **kwargs: object) -> str:
+        def raise_oserror(self: Path, *args: object, **kwargs: object) -> bytes:
             raise OSError("unreadable")
 
-        monkeypatch.setattr(Path, "read_text", raise_oserror)
+        monkeypatch.setattr(Path, "read_bytes", raise_oserror)
         result = env_detector.detect_missing_env_vars(make_report(tmp_path))
         assert result["has_env_example"] is True
         assert result["required_vars"] == []
@@ -199,6 +230,18 @@ class TestCodeScanning:
         )
         result = env_detector.detect_missing_env_vars(make_report(tmp_path))
         assert result["required_vars"] == ["PY_BRACKET_DQ_VAR", "PY_BRACKET_SQ_VAR"]
+
+    def test_bracket_access_requires_closing_bracket_after_literal(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "app.py").write_text(
+            'a = os.environ["PREFIX_" + suffix]\n'
+            "b = os.environ['PREFIX_' 'SUFFIX']\n"
+            'c = os.environ["REAL_BRACKET_VAR"]\n',
+            encoding="utf-8",
+        )
+        result = env_detector.detect_missing_env_vars(make_report(tmp_path))
+        assert result["required_vars"] == ["REAL_BRACKET_VAR"]
 
     def test_well_known_shell_vars_are_ignored(self, tmp_path: Path) -> None:
         (tmp_path / "app.py").write_text(
@@ -251,15 +294,18 @@ class TestCodeScanning:
         result = env_detector.detect_missing_env_vars(make_report(tmp_path))
         assert result["required_vars"] == []
 
-    def test_invalid_utf8_source_file_is_skipped_and_scan_continues(
+    def test_invalid_utf8_source_file_keeps_valid_assignments_and_scan_continues(
         self, tmp_path: Path
     ) -> None:
-        (tmp_path / "bad.py").write_bytes(b"\xff\xfe invalid utf8")
+        (tmp_path / "bad.py").write_bytes(
+            b"\xff\xfe invalid utf8 header\n"
+            b'v = os.getenv("KEPT_FROM_PARTLY_BAD_FILE")\n'
+        )
         (tmp_path / "good.py").write_text(
             'v = os.getenv("AFTER_BAD_FILE_VAR")\n', encoding="utf-8"
         )
         result = env_detector.detect_missing_env_vars(make_report(tmp_path))
-        assert result["required_vars"] == ["AFTER_BAD_FILE_VAR"]
+        assert result["required_vars"] == ["AFTER_BAD_FILE_VAR", "KEPT_FROM_PARTLY_BAD_FILE"]
 
 
 # ---------------------------------------------------------------------------
